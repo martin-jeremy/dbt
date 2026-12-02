@@ -41,6 +41,8 @@ jobs:
           Expand-Archive -Path "$env:TEMP\protoc.zip" -DestinationPath $extractPath -Force
           echo "$extractPath\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - uses: Swatinem/rust-cache@v2
+
       # This branch carries the Cargo.lock the adapter was tested with on Linux.
       - name: Build dbt
         shell: bash
@@ -154,8 +156,11 @@ jobs:
         env:
           PYTHON: python
         run: |
-          export DBT="$GITHUB_WORKSPACE/dist/dbt.exe" ADBC_LIB_DIR="$GITHUB_WORKSPACE/dist"
-          export PATH="$ADBC_LIB_DIR:$PATH"
+          dist=$(cygpath -u "$GITHUB_WORKSPACE/dist")
+          export DBT="$dist/dbt.exe" ADBC_LIB_DIR="$dist"
+          export PATH="$dist:$PATH"
+          ls -la "$dist"
+          "$DBT" --version
           bash fulltest.sh mdb 3306 2>&1 | tr -d '\r' | tee run.log
           grep -v -E "snap_check|snap_newrec|server:|tls sessions|Finished|\[ *[0-9.]+s\]|Processed|Summary|failed to ping" run.log > actual.txt
           diff expected.txt actual.txt && echo "SCENARIO IDENTICAL TO THE LINUX REFERENCE"
@@ -165,10 +170,11 @@ jobs:
         shell: bash
         working-directory: ci/mariadb-local-test/project
         run: |
-          export PATH="$GITHUB_WORKSPACE/dist:$PATH" MDB_PORT=3306
+          dist=$(cygpath -u "$GITHUB_WORKSPACE/dist")
+          export PATH="$dist:$PATH" MDB_PORT=3306
           sed -i 's/ssl_mode: disabled/ssl_mode: "{{ env_var('"'"'SSL_MODE'"'"') }}"/' profiles.yml
           for mode in preferred required verify_ca disabled; do
-            out=$(SSL_MODE=$mode "$GITHUB_WORKSPACE/dist/dbt.exe" show --target notls --profiles-dir . \
+            out=$(SSL_MODE=$mode "$dist/dbt.exe" show --target notls --profiles-dir . \
               --inline "select (select variable_value from information_schema.session_status where variable_name='Ssl_version') as tls" 2>&1)
             echo "$mode exit=$? $(echo "$out" | grep -oE 'TLSv[0-9.]+|Error [0-9]+[^.]*|x509[^.]*|certificate[^.]*' | head -1)" | tee -a tls.log
           done
