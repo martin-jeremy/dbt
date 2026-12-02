@@ -88,6 +88,10 @@ jobs:
       fail-fast: false
       matrix:
         mariadb: ["10.11", "11.4", "11.8", "12.3"]
+    env:
+      # Release builds only run adapters outside NON_EXPERIMENTAL_ADAPTERS
+      # behind this opt-in (crates/dbt-adapter/src/lib.rs).
+      DBT_ALLOW_EXPERIMENTAL_ADAPTERS: "true"
     steps:
       - name: Fixup Git
         run: git config --global core.autocrlf false
