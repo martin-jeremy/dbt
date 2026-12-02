@@ -8,12 +8,19 @@ on:
     branches:
       - ci/windows-mariadb-driver
   workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "Reuse the dbt-mariadb-windows artifact of this run instead of building"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
+    if: ${{ !inputs.artifact_run_id }}
     runs-on: windows-latest
     timeout-minutes: 180
     env:
@@ -82,6 +89,7 @@ jobs:
 
   test:
     needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || inputs.artifact_run_id) }}
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -104,6 +112,8 @@ jobs:
         with:
           name: dbt-mariadb-windows
           path: dist
+          run-id: ${{ inputs.artifact_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: actions/setup-python@v5
         with:
@@ -178,9 +188,10 @@ jobs:
           export PATH="$dist:$PATH" MDB_PORT=3306
           sed -i 's/ssl_mode: disabled/ssl_mode: "{{ env_var('"'"'SSL_MODE'"'"') }}"/' profiles.yml
           for mode in preferred required verify_ca disabled; do
+            rc=0
             out=$(SSL_MODE=$mode "$dist/dbt.exe" show --target notls --profiles-dir . \
-              --inline "select (select variable_value from information_schema.session_status where variable_name='Ssl_version') as tls" 2>&1)
-            echo "$mode exit=$? $(echo "$out" | grep -oE 'TLSv[0-9.]+|Error [0-9]+[^.]*|x509[^.]*|certificate[^.]*' | head -1)" | tee -a tls.log
+              --inline "select (select variable_value from information_schema.session_status where variable_name='Ssl_version') as tls" 2>&1) || rc=$?
+            echo "$mode exit=$rc $(echo "$out" | grep -oE 'TLSv[0-9.]+|Error [0-9]+[^.]*|x509[^.]*|certificate[^.]*' | head -1)" | tee -a tls.log
           done
           grep -q "^preferred exit=0 TLSv" tls.log && grep -q "^required exit=0 TLSv" tls.log && grep -q "^disabled exit=1" tls.log
 
