@@ -1,0 +1,8 @@
+version: 2
+sources:
+  - name: src
+    schema: "{{ target.schema }}_src"
+    tables:
+      - name: manual_src
+        config:
+          event_time: updated_at

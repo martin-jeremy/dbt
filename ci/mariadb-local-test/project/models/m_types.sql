@@ -1,0 +1,20 @@
+select
+  id,
+  {{ dbt.cast('id', api.Column.translate_type('string')) }} as id_str,
+  cast(label as {{ dbt.type_string() }}) as label_s,
+  cast(ts as {{ dbt.type_timestamp() }}) as ts_t,
+  cast(big as {{ dbt.type_bigint() }}) as big_b,
+  cast(id as {{ dbt.type_int() }}) as id_i,
+  cast(amount as {{ dbt.type_numeric() }}) as amount_n,
+  cast(ratio as {{ dbt.type_float() }}) as ratio_f,
+  cast(flag as {{ dbt.type_boolean() }}) as flag_b,
+  {{ dbt.safe_cast("'abc'", api.Column.translate_type('integer')) }} as bad_int,
+  {{ dbt.safe_cast("'42'", api.Column.translate_type('integer')) }} as good_int,
+  {{ dbt.datediff("cast('2024-01-31' as date)", "cast('2024-02-01' as date)", 'month') }} as dd_month,
+  {{ dbt.datediff("cast('2024-01-31 23:00:00' as datetime)", "cast('2024-02-01 01:00:00' as datetime)", 'day') }} as dd_day,
+  {{ dbt.datediff("cast('2018-12-31' as date)", "cast('2019-01-01' as date)", 'year') }} as dd_year,
+  {{ dbt.split_part("'a,b'", "','", 3) }} as sp_out,
+  {{ dbt.split_part("'a,b'", "','", -3) }} as sp_neg_out,
+  {{ dbt.split_part("'a,b,c'", "','", -1) }} as sp_last,
+  {{ dbt.hash(dbt.concat(['label', "'-'", 'id'])) }} as sk
+from {{ ref('raw_types') }}

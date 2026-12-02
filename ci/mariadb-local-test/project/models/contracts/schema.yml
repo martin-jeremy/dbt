@@ -1,0 +1,57 @@
+version: 2
+models:
+  - name: c_parent
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: id
+        data_type: int
+        constraints:
+          - type: primary_key
+      - name: label
+        data_type: varchar(10)
+        constraints:
+          - type: not_null
+  - name: c_child
+    config:
+      contract: {enforced: true}
+    constraints:
+      - type: foreign_key
+        name: fk_child_parent
+        columns: [parent_id]
+        to: ref('c_parent')
+        to_columns: [id]
+    columns:
+      - name: id
+        data_type: int
+        constraints:
+          - type: primary_key
+      - name: parent_id
+        data_type: int
+        constraints:
+          - type: not_null
+      - name: amount
+        data_type: int
+        constraints:
+          - type: check
+            expression: "amount >= 0"
+      - name: code
+        data_type: varchar(5)
+        constraints:
+          - type: unique
+  - name: c_incr
+    config:
+      contract: {enforced: true}
+    constraints:
+      - type: foreign_key
+        name: fk_incr_parent
+        columns: [id]
+        to: ref('c_parent')
+        to_columns: [id]
+    columns:
+      - name: id
+        data_type: int
+        constraints:
+          - type: primary_key
+      - name: val
+        data_type: varchar(5)

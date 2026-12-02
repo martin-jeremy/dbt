@@ -1,0 +1,20 @@
+ft:
+  target: dev
+  outputs:
+    dev:
+      type: mariadb
+      host: 127.0.0.1
+      port: "{{ env_var('MDB_PORT') | int }}"
+      user: dbt
+      password: dbtpw
+      schema: ft
+      threads: 4
+    notls:
+      type: mariadb
+      host: 127.0.0.1
+      port: "{{ env_var('MDB_PORT') | int }}"
+      user: dbt
+      password: dbtpw
+      schema: ft
+      ssl_mode: disabled
+      threads: 1

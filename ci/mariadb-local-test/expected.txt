@@ -1,0 +1,33 @@
+--- dbt debug
+exit=0
+--- dbt debug --target notls
+exit=1
+[error] [AuthenticationFailed (dbt1011)]: dbt was unable to connect to the database configured for the `mariadb` adapter.
+--- dbt build
+exit=0
+counts: 2 2 2 2 2 2 100
+--- dbt build
+exit=0
+snap_src: 1:a:2024-01-02 00:00:00,1:b:-,2:a:-,3:a:-
+snap_vtc: 1:a:2024-01-02 00:00:00,1:b:9999-12-31 00:00:00,2:a:9999-12-31 00:00:00,3:a:9999-12-31 00:00:00
+incr_ap/incr_di/mb: 1:a,1:b,2:a,3:a | 1:b,2:a,3:a | 1:b,3:a
+--- dbt build --full-refresh --exclude resource_type:snapshot
+exit=0
+--- dbt run -s switchy --vars {mat: table}
+exit=0
+switchy type: BASE TABLE
+--- dbt run -s switchy
+exit=0
+switchy type: VIEW
+--- dbt show --inline select count(*) as n from {{ ref('customers') }}
+exit=0
+│ n   │
+╞═════╡
+│ 100 │
+--- dbt compile --write-catalog
+exit=0
+catalog nodes 27 sources 1
+fks: c_child:fk_child_parent,c_incr:fk_incr_parent
+leftovers: NULL
+m_types: 1 alpha 2024-01-31 23:00:00.000000 9000000000 12.340000 0.5 1 1 1 1 [] c
+raw_types ddl: id bigint(20),big bigint(20),amount double,ratio double,flag tinyint(1),day date,ts datetime(6),label text

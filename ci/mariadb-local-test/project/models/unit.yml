@@ -1,0 +1,30 @@
+version: 2
+models:
+  - name: v_contract
+    config:
+      contract: {enforced: true}
+    columns:
+      - name: id
+        data_type: int
+      - name: status
+        data_type: varchar(20)
+unit_tests:
+  - name: ut_upper
+    model: ut_model
+    given:
+      - input: source('src','manual_src')
+        rows:
+          - {id: 1, status: a}
+          - {id: 2, status: null}
+    expect:
+      rows:
+        - {id: 1, status_u: A}
+  - name: ut_types
+    model: ut_types
+    given:
+      - input: ref('raw_types')
+        rows:
+          - {id: 1, amount: 1.50, ts: "2024-01-02 03:04:05", flag: true}
+    expect:
+      rows:
+        - {id: 1, amount2: 3.00, d: "2024-01-02", flag: true}

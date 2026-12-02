@@ -1,0 +1,190 @@
+# Builds dbt and the ADBC MariaDB driver on Windows, then runs the MariaDB
+# adapter scenario (ci/mariadb-local-test) against native Windows MariaDB
+# servers of each LTS version. Testing aid only, not part of the adapter PR.
+name: Windows MariaDB test
+
+on:
+  push:
+    branches:
+      - ci/windows-mariadb-driver
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: 0
+      # No debug info: keeps the PDB under its size limit and the build fast.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - name: Fixup Git
+        run: |
+          git config --global core.autocrlf false
+          git config --system core.longpaths true
+
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
+
+      - name: Install Protocol Buffer Compiler
+        shell: pwsh
+        run: |
+          $PB_VERSION = "29.4"
+          $PB_URL = "https://github.com/protocolbuffers/protobuf/releases/download/v$PB_VERSION/protoc-$PB_VERSION-win64.zip"
+          $extractPath = "$env:TEMP\protoc"
+          Invoke-WebRequest -OutFile "$env:TEMP\protoc.zip" $PB_URL
+          Expand-Archive -Path "$env:TEMP\protoc.zip" -DestinationPath $extractPath -Force
+          echo "$extractPath\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # This branch carries the Cargo.lock the adapter was tested with on Linux.
+      - name: Build dbt
+        shell: bash
+        run: |
+          cargo build --locked -p dbt-sa-cli --bin dbt
+          mkdir -p dist
+          cp target/debug/dbt.exe dist/
+
+      - name: Check out the ADBC MariaDB driver
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # actions/checkout@v4
+        with:
+          repository: adbc-drivers/mariadb
+          ref: 5ad92f7eb6fa33b7f4317acf25b587907cd55bc3
+          path: adbc-mariadb
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: adbc-mariadb/go/go.mod
+          cache: false
+
+      - name: Build adbc_driver_mariadb.dll
+        shell: bash
+        working-directory: adbc-mariadb/go/pkg
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go build -buildmode=c-shared -tags driverlib -o "$GITHUB_WORKSPACE/dist/adbc_driver_mariadb.dll" .
+          ls -la "$GITHUB_WORKSPACE/dist"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact@v4
+        with:
+          name: dbt-mariadb-windows
+          path: |
+            dist/dbt.exe
+            dist/adbc_driver_mariadb.dll
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mariadb: ["10.11", "11.4", "11.8", "12.3"]
+    steps:
+      - name: Fixup Git
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # actions/checkout@v4
+        with:
+          sparse-checkout: ci/mariadb-local-test
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dbt-mariadb-windows
+          path: dist
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download MariaDB ${{ matrix.mariadb }} for Windows
+        shell: bash
+        run: |
+          url=$(curl -fsSL "https://downloads.mariadb.org/rest-api/mariadb/${{ matrix.mariadb }}/latest/" | python -c "
+          import json, sys
+          def walk(node):
+              if isinstance(node, dict):
+                  url = node.get('file_download_url', '')
+                  if url.endswith('-winx64.zip'):
+                      yield url
+                  for value in node.values():
+                      yield from walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      yield from walk(value)
+          print(next(walk(json.load(sys.stdin))))
+          ")
+          echo "MariaDB package: $url"
+          curl -fsSL -o mariadb.zip "$url"
+          unzip -q mariadb.zip -d "$RUNNER_TEMP"
+          echo "MDB_HOME=$(cygpath -m "$(ls -d "$RUNNER_TEMP"/mariadb-*-winx64)")" >> "$GITHUB_ENV"
+
+      # TLS mandatory, no client certificate. 11.4+ generate their own
+      # certificate (zero config SSL); 10.11 needs one, like the Linux tests.
+      - name: Start MariaDB with require_secure_transport
+        shell: bash
+        run: |
+          data="$RUNNER_TEMP/mdbdata"
+          "$MDB_HOME/bin/mariadb-install-db.exe" --datadir="$(cygpath -w "$data")" --password=rootpw --allow-remote-root-access --port=3306
+          ssl_args=""
+          if [ "${{ matrix.mariadb }}" = "10.11" ]; then
+            mkdir -p "$RUNNER_TEMP/certs"
+            MSYS2_ARG_CONV_EXCL='*' openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=mdb" \
+              -keyout "$RUNNER_TEMP/certs/key.pem" -out "$RUNNER_TEMP/certs/cert.pem"
+            ssl_args="--ssl-cert=$(cygpath -m "$RUNNER_TEMP/certs/cert.pem") --ssl-key=$(cygpath -m "$RUNNER_TEMP/certs/key.pem")"
+          fi
+          "$MDB_HOME/bin/mariadbd.exe" --defaults-file="$(cygpath -w "$data/my.ini")" --require-secure-transport=1 $ssl_args > "$RUNNER_TEMP/mariadbd.log" 2>&1 &
+          cli="$MDB_HOME/bin/mariadb.exe -h127.0.0.1 -P3306 --ssl --disable-ssl-verify-server-cert"
+          for i in $(seq 1 60); do
+            $cli -uroot -prootpw -e "select 1" > /dev/null 2>&1 && break
+            sleep 2
+          done
+          $cli -uroot -prootpw -e "create user 'dbt'@'%' identified by 'dbtpw'; grant all privileges on *.* to 'dbt'@'%'; select version(), @@require_secure_transport, @@have_ssl"
+          echo "MDB_CLI=$cli" >> "$GITHUB_ENV"
+
+      - name: Full scenario
+        shell: bash
+        working-directory: ci/mariadb-local-test
+        env:
+          PYTHON: python
+        run: |
+          export DBT="$GITHUB_WORKSPACE/dist/dbt.exe" ADBC_LIB_DIR="$GITHUB_WORKSPACE/dist"
+          export PATH="$ADBC_LIB_DIR:$PATH"
+          bash fulltest.sh mdb 3306 2>&1 | tr -d '\r' | tee run.log
+          grep -v -E "snap_check|snap_newrec|server:|tls sessions|Finished|\[ *[0-9.]+s\]|Processed|Summary|failed to ping" run.log > actual.txt
+          diff expected.txt actual.txt && echo "SCENARIO IDENTICAL TO THE LINUX REFERENCE"
+
+      - name: TLS by ssl_mode
+        if: always()
+        shell: bash
+        working-directory: ci/mariadb-local-test/project
+        run: |
+          export PATH="$GITHUB_WORKSPACE/dist:$PATH" MDB_PORT=3306
+          sed -i 's/ssl_mode: disabled/ssl_mode: "{{ env_var('"'"'SSL_MODE'"'"') }}"/' profiles.yml
+          for mode in preferred required verify_ca disabled; do
+            out=$(SSL_MODE=$mode "$GITHUB_WORKSPACE/dist/dbt.exe" show --target notls --profiles-dir . \
+              --inline "select (select variable_value from information_schema.session_status where variable_name='Ssl_version') as tls" 2>&1)
+            echo "$mode exit=$? $(echo "$out" | grep -oE 'TLSv[0-9.]+|Error [0-9]+[^.]*|x509[^.]*|certificate[^.]*' | head -1)" | tee -a tls.log
+          done
+          grep -q "^preferred exit=0 TLSv" tls.log && grep -q "^required exit=0 TLSv" tls.log && grep -q "^disabled exit=1" tls.log
+
+      - name: Server log
+        if: failure()
+        shell: bash
+        run: tail -50 "$RUNNER_TEMP/mariadbd.log"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-mariadb-${{ matrix.mariadb }}
+          path: |
+            ci/mariadb-local-test/run.log
+            ci/mariadb-local-test/project/tls.log
+            ci/mariadb-local-test/project/last.log
+            ci/mariadb-local-test/project/logs/dbt.log
